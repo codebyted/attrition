@@ -30,7 +30,7 @@ from preprocess import (
 )
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-MODEL_PATH = Path("model/model.pkl")
+MODEL_PATH = Path(__file__).resolve().parent / "model" / "model.pkl"
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -339,7 +339,7 @@ def tab_single(pkg: dict):
     with st.expander("🔍 Full Input Summary"):
         st.dataframe(
             pd.DataFrame(list(inputs.items()), columns=["Feature", "Value"]),
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
@@ -367,7 +367,7 @@ def tab_bulk(pkg: dict):
         return
 
     st.markdown(f"**Preview** ({len(df_raw):,} rows loaded):")
-    st.dataframe(df_raw.head(), use_container_width=True)
+    st.dataframe(df_raw.head(), width="stretch")
 
     try:
         # Same preprocessing as training — medians come from the saved package
@@ -384,6 +384,7 @@ def tab_bulk(pkg: dict):
     result_df["Risk_Level"] = pd.cut(
         result_df["Attrition_Probability"],
         bins=[-np.inf, 0.3, 0.7, np.inf],
+        right=False,  # [0.3, 0.7) is Medium, matching the counts and colours
         labels=["Low", "Medium", "High"],
     )
 
@@ -394,12 +395,13 @@ def tab_bulk(pkg: dict):
     low   = (probs < 0.3).sum()
     avg_p = float(probs.mean())
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     for col, lbl, val, color in [
         (c1, "Total Employees", f"{len(df_raw):,}", "#a0aec0"),
         (c2, "High Risk",       f"{high:,}",        "#fc8181"),
         (c3, "Medium Risk",     f"{med:,}",         "#f6e05e"),
-        (c4, "Avg Attrition",   f"{avg_p:.1%}",     pct_color(avg_p)),
+        (c4, "Low Risk",        f"{low:,}",         "#68d391"),
+        (c5, "Avg Attrition",   f"{avg_p:.1%}",     pct_color(avg_p)),
     ]:
         with col:
             st.markdown(
@@ -411,17 +413,17 @@ def tab_bulk(pkg: dict):
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # Conditional row styling
+    # Conditional row styling — same bands as Risk_Level (Low < 0.3 <= Medium < 0.7 <= High)
     def style_rows(row):
         p  = row["Attrition_Probability"]
-        bg = ("background-color:#2d1515;color:#fc8181" if p > 0.7
-              else "background-color:#2d2a14;color:#f6e05e" if p > 0.5
+        bg = ("background-color:#2d1515;color:#fc8181" if p >= 0.7
+              else "background-color:#2d2a14;color:#f6e05e" if p >= 0.3
               else "background-color:#142d1e;color:#68d391")
         return [bg] * len(row)
 
     st.dataframe(
         result_df.style.apply(style_rows, axis=1),
-        use_container_width=True,
+        width="stretch",
         height=420,
     )
 
