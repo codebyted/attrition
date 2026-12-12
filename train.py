@@ -35,8 +35,9 @@ from catboost import CatBoostClassifier
 from preprocess import preprocess, FEATURE_COLS, CAT_COLS, NUMERIC_COLS
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-DATA_DIR   = Path("data")
-MODEL_DIR  = Path("model")
+PROJECT_DIR = Path(__file__).resolve().parent
+DATA_DIR   = PROJECT_DIR / "data"
+MODEL_DIR  = PROJECT_DIR / "model"
 MODEL_PATH = MODEL_DIR / "model.pkl"
 
 
@@ -79,6 +80,14 @@ def load_all_csvs(data_dir: Path) -> pd.DataFrame:
     if dropped:
         print(f"  [INFO] Removed {dropped} duplicate column(s) after concat.")
 
+    # The same rows can arrive from several files (copies of one export).
+    # Duplicates would land in both the train and the test split and inflate
+    # the test scores, so keep each distinct row once.
+    before_rows = len(combined)
+    combined = combined.drop_duplicates().reset_index(drop=True)
+    if before_rows != len(combined):
+        print(f"  [INFO] Removed {before_rows - len(combined):,} duplicate row(s).")
+
     print(f"\n  Total rows across all files: {len(combined):,}")
     print(f"  Total unique columns        : {combined.shape[1]}")
     return combined
@@ -104,6 +113,7 @@ def main():
         print("[ERROR] No 'Attrition' target column found in any CSV.")
         sys.exit(1)
 
+    print(f"  Labelled rows  : {len(X):,} (rows without a valid Attrition label are skipped)")
     print(f"  Feature matrix : {X.shape}")
     print(f"  Target balance : Stay={( y==0).sum():,}  Leave={(y==1).sum():,}")
 
@@ -143,11 +153,17 @@ def main():
         early_stopping_rounds=40, # stop if AUC on validation set doesn't improve
         random_seed=42,
         verbose=0,
+        allow_writing_files=False,  # no catboost_info/ training logs
     )
 
+    # Early stopping needs its own validation split. Using the test set here
+    # would pick the best iteration by test score and overstate the metrics.
+    X_fit, X_val, y_fit, y_val = train_test_split(
+        X_train, y_train, test_size=0.15, random_state=42, stratify=y_train
+    )
     model.fit(
-        X_train, y_train,
-        eval_set=(X_test, y_test),
+        X_fit, y_fit,
+        eval_set=(X_val, y_val),
         use_best_model=True,
     )
     print("  Training complete.")

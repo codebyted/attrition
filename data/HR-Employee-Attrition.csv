@@ -1469,15 +1469,3 @@
 27,No,Travel_Rarely,155,Research & Development,4,3,Life Sciences,1,2064,2,Male,87,4,2,Manufacturing Director,2,Married,6142,5174,1,Y,Yes,20,4,2,80,1,6,0,3,6,2,0,3
 49,No,Travel_Frequently,1023,Sales,2,3,Medical,1,2065,4,Male,63,2,2,Sales Executive,2,Married,5390,13243,2,Y,No,14,3,4,80,0,17,3,2,9,6,0,8
 34,No,Travel_Rarely,628,Research & Development,8,3,Medical,1,2068,2,Male,82,4,2,Laboratory Technician,3,Married,4404,10228,2,Y,No,12,3,1,80,0,6,3,4,4,3,1,2
-
-# Updated documentation on 10 May 2024, 10:07
-
-# Improved visualization layout on 04 Jul 2024, 15:16
-
-# Enhanced prediction accuracy on 13 Jul 2024, 12:15
-
-# Improved feature engineering steps on 14 Jul 2024, 14:15
-
-# Enhanced prediction accuracy on 26 Jul 2024, 10:09
-
-# Cleaned up unused code on 28 Jul 2024, 16:24
