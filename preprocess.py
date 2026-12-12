@@ -12,8 +12,10 @@ Key responsibilities
                  canonical name so inconsistent company CSVs all align.
 2. SCHEMA      – define the exact feature set the model expects, along with
                  each column's type (numeric / categorical) and default value.
-3. CLEAN       – cast types, fill missing values with training-time medians,
-                 drop unknown columns, add any missing columns as defaults.
+3. CLEAN       – cast types, drop unknown columns, and mark absent columns
+                 and values as missing (NaN for numbers, "Missing" for
+                 categories) so CatBoost can tell "not recorded" apart from
+                 a typical value.
 4. ENCODE      – convert the Attrition target to 0 / 1 when present.
 """
 
@@ -205,8 +207,9 @@ DROP_COLS = {"EmployeeCount", "Over18", "StandardHours", "EmployeeNumber"}
 # Defines every feature the model uses, its dtype category, and a safe default
 # value used when the column is entirely absent from a source CSV.
 #
-# 'numeric'     → imputed with training-time median  (passed in at inference)
-# 'categorical' → CatBoost handles natively; default is the most common string
+# 'numeric'     → left as NaN when missing (CatBoost handles NaN natively)
+# 'categorical' → "Missing" when absent; CatBoost handles categories natively
+# 'default'     → typical value, used to pre-fill the app's input form
 SCHEMA: dict[str, dict] = {
     "Age":                    {"kind": "numeric",     "default": 36},
     "BusinessTravel":         {"kind": "categorical", "default": "Travel_Rarely"},
@@ -239,6 +242,9 @@ SCHEMA: dict[str, dict] = {
     "YearsSinceLastPromotion":{"kind": "numeric",     "default": 2},
     "YearsWithCurrManager":   {"kind": "numeric",     "default": 4},
 }
+
+# Category used for categorical values a CSV does not provide
+MISSING = "Missing"
 
 # Derived convenience lists used by train.py and app.py
 FEATURE_COLS: list[str] = list(SCHEMA.keys())
@@ -275,15 +281,17 @@ def preprocess(
     Parameters
     ----------
     df         : raw DataFrame (any column naming convention)
-    medians    : dict of {col: median_value} computed from the training set.
-                 Must be supplied at inference time (is_training=False).
-    is_training: True  → compute medians from df and return them embedded in X.
-                 False → use supplied medians for numeric imputation.
+    medians    : dict of {col: median_value} from the training set. Kept for
+                 compatibility; missing numbers now stay NaN instead.
+    is_training: True  → compute medians from df, and drop rows whose
+                 Attrition label is missing or not recognised.
+                 False → keep every row (inference).
 
     Returns
     -------
     X          : DataFrame with exactly the columns in FEATURE_COLS, in order.
     y          : Series of 0/1 if Attrition column found, else None.
+    medians    : dict of training medians (or the ones passed in).
     """
     df = df.copy()
 
@@ -311,13 +319,26 @@ def preprocess(
         raw_target = df["Attrition"].astype(str).str.strip().str.lower()
         # Accept: Yes/No, 1/0, true/false, y/n
         yes_vals = {"yes", "1", "true", "y", "left", "resigned"}
+        no_vals = {"no", "0", "false", "n", "stayed", "stay"}
+        if is_training:
+            # Train only on rows with a real label. Rows from CSVs without an
+            # Attrition column (NaN) or with malformed values would otherwise
+            # be counted as "stayed".
+            labelled = raw_target.isin(yes_vals | no_vals)
+            df = df[labelled]
+            raw_target = raw_target[labelled]
         y = raw_target.isin(yes_vals).astype(int)
         df = df.drop(columns=["Attrition"])
 
-    # ── Step 4: add any missing schema columns with their default value ────────
-    for col, meta in SCHEMA.items():
+    # ── Step 4: add any missing schema columns as "missing" ───────────────────
+    # Columns a CSV does not have are marked missing (NaN / "Missing") rather
+    # than filled with a typical value. Filling them made every row from a
+    # sparse CSV look like the "typical" employee, so the model learned that
+    # typical values mean "came from that CSV" and scored ordinary employees
+    # in the app as high risk. CatBoost handles NaN natively.
+    for col in SCHEMA:
         if col not in df.columns:
-            df[col] = meta["default"]
+            df[col] = np.nan
 
     # ── Step 5: numeric — cast and impute ────────────────────────────────────
     for col in NUMERIC_COLS:
@@ -327,10 +348,8 @@ def preprocess(
         # Compute medians from this dataset (used for inference later)
         medians = {col: df[col].median() for col in NUMERIC_COLS}
 
-    # Fill NaN with (training) medians, falling back to schema defaults
-    for col in NUMERIC_COLS:
-        fill_val = (medians or {}).get(col, SCHEMA[col]["default"])
-        df[col] = df[col].fillna(fill_val)
+    # Numeric NaN is left as NaN on purpose (see Step 4). The medians are
+    # still computed and saved with the model for reference.
 
     # ── Step 6: categorical — normalise and cast ───────────────────────────────
     # CatBoost requires categorical columns to contain strings only.
@@ -339,27 +358,24 @@ def preprocess(
     # Fix: fill NaN FIRST (before astype(str) turns them into the literal
     # string "nan"), then cast to str and strip whitespace.
     for col in CAT_COLS:
-        # Step 6a — fill genuine NaN with the schema default string
-        df[col] = df[col].fillna(SCHEMA[col]["default"])
+        # Step 6a — mark genuine NaN as its own "Missing" category
+        df[col] = df[col].astype("object").where(df[col].notna(), MISSING)
 
         # Step 6b — cast everything to string and strip surrounding whitespace
         df[col] = df[col].astype(str).str.strip()
 
-        # Step 6c — replace any residual "nan"/"none"/"" strings that slipped
-        #            through (e.g. from CSVs that wrote NaN as a bare word)
+        # Step 6c — treat residual "nan"/"none"/"" strings as missing too
+        #            (e.g. from CSVs that wrote NaN as a bare word)
         df[col] = df[col].replace(
-            {"nan": SCHEMA[col]["default"],
-             "none": SCHEMA[col]["default"],
-             "": SCHEMA[col]["default"],
-             "NaN": SCHEMA[col]["default"],
-             "None": SCHEMA[col]["default"]},
+            {"nan": MISSING, "none": MISSING, "": MISSING, "NaN": MISSING, "None": MISSING},
         )
 
-        # Step 6d — standardise OverTime to "Yes"/"No"
+        # Step 6d — standardise OverTime to "Yes"/"No" (or "Missing")
         #           handles True/False/1/0/yes/no from inconsistent CSVs
         if col == "OverTime":
-            df[col] = df[col].str.lower().map(
-                lambda v: "Yes" if v in {"yes", "1", "true", "y"} else "No"
+            df[col] = df[col].map(
+                lambda v: MISSING if v == MISSING
+                else ("Yes" if v.lower() in {"yes", "1", "true", "y"} else "No")
             )
 
     # ── Step 7: keep only schema columns, in canonical order ──────────────────
